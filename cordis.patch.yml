@@ -1,0 +1,13 @@
+# dsh-timer — 到点自己开工
+# 用法：在 tasks 里写一条 {at: "12:00", prompt: "..."}，到点插件会往她的私聊会话
+# 塞一条 user 消息，鱼鱼自己开一轮干活。once 用完即弃，days 限定星期。
+- insert:
+    - id: dsh-timer
+      name: 'dsh-timer'
+      config:
+        enabled: true
+        sessionId: ''
+        qqPrefsPath: ~/.dsh-qqbot/model-prefs.json
+        ownerOpenId: '64532D871A10E466D163FD001524AD83'
+        statePath: ~/fatfish/timer/timer.state.json
+        tasks: []
