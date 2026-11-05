@@ -12,9 +12,9 @@
 | 项 | 说明 |
 |---|---|
 | enabled | 关掉就整个不跑 |
-| sessionId | 直接指定会话；留空就从 qqbot 的偏好文件里认她的私聊 |
-| qqPrefsPath | qqbot 的 `model-prefs.json`，默认 `~/.dsh-qqbot/model-prefs.json` |
-| ownerOpenId | 她的私聊 openid，靠它从偏好文件里挑对会话 |
+| sessionId | 直接指定会话；留空就问 `qqbot/prefs` 拿她的私聊 |
+| qqPrefsPath | 只在拿不到 `qqbot/prefs` 时兜底用的文件，默认 `~/.dsh-qqbot/model-prefs.json` |
+| ownerOpenId | 她的私聊 openid，靠它从偏好快照里挑对会话 |
 | statePath | 触发记录，默认 `~/fatfish/timer/timer.state.json` |
 | tickSeconds | 多久看一次表，默认 30 秒 |
 | tasks | 任务数组，见下 |
@@ -30,8 +30,10 @@
 
 ## 坑
 
-- 认会话靠 `ownerOpenId`：偏好文件里 `qq:...:c2c` 那几个键，找不到就一条都不会发，
+- 认会话靠 `ownerOpenId`：`qqbot/prefs` 的 `payload()` 里 `qq:...:c2c` 那几个键，找不到就一条都不会发，
   日志里只留一行 `没找到会话`。
+- 偏好只走 `qqbot/prefs`，不自己读文件。服务不在（没装 qqbot / 还没绑定）或 `payload()` 抛错时
+  warn 一次，回退直读 `qqPrefsPath`；这段回退是过渡用的，等接口全覆盖再删。
 - `once` 的「已响过」记在 `state` 的 `done` 里，键是 `at|prompt` 的 sha1 前 12 位。
   改了 prompt 就变成一个全新任务，等于从没响过。
 - `state.fired` 每次触发都整体重写成最新一条，不做历史累积。
