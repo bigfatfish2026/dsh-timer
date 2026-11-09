@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createSchedule, periodKeyFor, MIN_EVERY_MS } from '../lib/schedule.js';
 
 const mkDbPath = () =>
@@ -240,4 +241,140 @@ test('重名 id 直接抛错', () => {
   );
   assert.equal(h.service.list().length, 1);
   h.dispose();
+});
+
+/* ── 规则表 dsh_timer_rule：注册成功可从库外查到 ─────────────────────── */
+
+function readRules(dbPath) {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('PRAGMA query_only = ON');
+    return db
+      .prepare('SELECT id, topic, kind, spec, catchUp, registeredAt FROM dsh_timer_rule ORDER BY id')
+      .all()
+      .map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+
+function readState(dbPath) {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('PRAGMA query_only = ON');
+    return db.prepare('SELECT id, lastFiredAt, periodKey FROM dsh_timer_state ORDER BY id').all().map((row) => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+
+test('规则表：注册成功落一行，kind/spec/catchUp 与入参一致', () => {
+  const dbPath = mkDbPath();
+  const h = harness({ events: fakeEvents(['sweep.tick', 'ego.hourly.tick']).service, dbPath });
+  h.service.register({ id: 'dispatcher.sweep', topic: 'sweep.tick', every: 10000, catchUp: 'skip' });
+  h.service.register({ id: 'ego.hourly', topic: 'ego.hourly.tick', cron: '0 * * * *', catchUp: 'skip' });
+
+  const rows = readRules(dbPath);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], {
+    id: 'dispatcher.sweep',
+    topic: 'sweep.tick',
+    kind: 'every',
+    spec: '10000',
+    catchUp: 'skip',
+    registeredAt: rows[0].registeredAt,
+  });
+  assert.equal(rows[1].id, 'ego.hourly');
+  assert.equal(rows[1].kind, 'cron');
+  assert.equal(rows[1].spec, '0 * * * *');
+  for (const row of rows) assert.ok(!Number.isNaN(Date.parse(row.registeredAt)), `registeredAt 应是 ISO：${row.registeredAt}`);
+  // 对外 listRules 读的就是这份库数据
+  assert.deepEqual(h.service.listRules(), rows);
+  h.dispose();
+});
+
+test('规则表：unregister 后行没了', () => {
+  const dbPath = mkDbPath();
+  const h = harness({ events: fakeEvents(['sweep.tick']).service, dbPath });
+  h.service.register({ id: 'sweep', topic: 'sweep.tick', every: 10000, catchUp: 'skip' });
+  assert.equal(readRules(dbPath).length, 1);
+  assert.equal(h.service.unregister('sweep'), true);
+  assert.deepEqual(readRules(dbPath), []);
+  // 注销不存在的 id 也照删残留行，幂等
+  assert.equal(h.service.unregister('sweep'), false);
+  assert.deepEqual(readRules(dbPath), []);
+  h.dispose();
+});
+
+test('规则表：注册失败（EV-006 / 参数错 / id 重复）不留行', () => {
+  const dbPath = mkDbPath();
+  const h = harness({ events: fakeEvents(['ok.tick']).service, dbPath });
+
+  // EV-006：topic 没注册
+  assert.throws(
+    () => h.service.register({ id: 'ego', cron: '0 * * * *', topic: 'ego.hourly.tick', catchUp: 'skip' }),
+    (error) => error.code === 'EV-006',
+  );
+  // 参数错：every 小于下限 / catchUp 缺失 / cron 非法
+  assert.throws(() => h.service.register({ id: 'x', every: MIN_EVERY_MS - 1, topic: 'ok.tick', catchUp: 'skip' }));
+  assert.throws(() => h.service.register({ id: 'y', every: 5000, topic: 'ok.tick' }));
+  assert.throws(() => h.service.register({ id: 'z', cron: '61 * * * *', topic: 'ok.tick', catchUp: 'skip' }));
+  // id 重复：第一条已占了 id，第二条同 id 不覆盖
+  h.service.register({ id: 'dup', topic: 'ok.tick', every: 5000, catchUp: 'skip' });
+  assert.throws(
+    () => h.service.register({ id: 'dup', topic: 'ok.tick', every: 60000, catchUp: 'once' }),
+    (error) => error.code === 'DUP_RULE_ID',
+  );
+
+  const rows = readRules(dbPath);
+  assert.deepEqual(rows.map((r) => r.id), ['dup'], '失败路径只留下成功注册的那一行');
+  assert.equal(rows[0].spec, '5000');
+  h.dispose();
+});
+
+test('规则表：重启后同一 id 重注册是覆盖，不长第二行', () => {
+  const dbPath = mkDbPath();
+  const ev = fakeEvents(['sweep.tick']);
+  const a = harness({ events: ev.service, dbPath });
+  a.service.register({ id: 'sweep', topic: 'sweep.tick', every: 10000, catchUp: 'skip' });
+  const first = readRules(dbPath);
+  assert.equal(first.length, 1);
+  a.dispose();
+
+  const b = harness({ events: ev.service, dbPath });
+  b.service.register({ id: 'sweep', topic: 'sweep.tick', every: 20000, catchUp: 'once' });
+  const second = readRules(dbPath);
+  assert.equal(second.length, 1, '同 id 重注册应 ON CONFLICT 覆盖，不能长第二行');
+  assert.equal(second[0].spec, '20000');
+  assert.equal(second[0].catchUp, 'once');
+  assert.ok(Date.parse(second[0].registeredAt) >= Date.parse(first[0].registeredAt), '重注册应刷新 registeredAt');
+  b.dispose();
+});
+
+test('规则表：重启后开库即清表，register 后才有行，没注册的旧规则不残留', async () => {
+  const dbPath = mkDbPath();
+  const ev = fakeEvents(['sweep.tick', 'ghost.tick']);
+  const a = harness({ events: ev.service, dbPath });
+  a.service.register({ id: 'sweep', topic: 'sweep.tick', every: 5000, catchUp: 'skip' });
+  a.service.register({ id: 'ghost', topic: 'ghost.tick', every: 5000, catchUp: 'skip' });
+  assert.equal(await a.scan(T0), 2);
+  const stateBefore = readState(dbPath);
+  assert.equal(readRules(dbPath).length, 2);
+  a.dispose();
+
+  // 进程重开、还没碰库时，文件里还是上一次启动留下的两行
+  const b = harness({ events: ev.service, dbPath });
+  assert.equal(readRules(dbPath).length, 2);
+
+  // 第一次开库（listRules 就会开库）先把整张表清空：规则只来自代码，旧行不许冒充这次注册
+  assert.deepEqual(b.service.listRules(), []);
+  assert.deepEqual(readRules(dbPath), []);
+  assert.deepEqual(readState(dbPath), stateBefore, '清表不该动 dsh_timer_state');
+
+  // 这次只注册 sweep：ghost 没注册就不许有行残留
+  b.service.register({ id: 'sweep', topic: 'sweep.tick', every: 5000, catchUp: 'skip' });
+  assert.deepEqual(readRules(dbPath).map((r) => [r.id, r.spec]), [['sweep', '5000']]);
+  assert.deepEqual(readState(dbPath), stateBefore, '注册不该动 dsh_timer_state');
+  assert.equal(await b.scan(T0), 0, '重启后同一拍不重发');
+  b.dispose();
 });
