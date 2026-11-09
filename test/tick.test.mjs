@@ -172,3 +172,44 @@ test('同进程第二次 apply 会被拒', async (t) => {
     /dsh-timer 已在当前进程注册过，请检查是否重复加载或热重载残留/,
   );
 });
+
+test('两处循环定时器都 unref，不单独把宿主钉住', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-timer-unref-'));
+  const created = [];
+  const origin = globalThis.setInterval;
+  globalThis.setInterval = (fn, ms) => {
+    const handle = origin(fn, ms);
+    created.push(handle);
+    return handle;
+  };
+  const disposers = [];
+  const agent = { status: 'idle', async followup() {} };
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    agents: { get: () => agent },
+    get: () => undefined,
+    provide() {},
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return dispose;
+    },
+  };
+  try {
+    apply(ctx, {
+      enabled: true,
+      sessionId: 'session-unref',
+      statePath: path.join(dir, 'timer.state.json'),
+      stateDbPath: path.join(dir, 'timer.db'),
+      tickSeconds: 60,
+      tasks: [{ at: '23:59', prompt: '提醒一句就算跑了' }],
+    });
+    assert.equal(created.length, 2, 'schedule 扫描 + tasks tick 两个循环都要建出来');
+    for (const handle of created) {
+      assert.equal(handle.hasRef(), false, '定时器句柄该是 unref 过的');
+    }
+  } finally {
+    globalThis.setInterval = origin;
+    disposers.forEach((dispose) => dispose());
+  }
+});
