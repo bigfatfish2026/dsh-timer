@@ -18,6 +18,12 @@
 | statePath | 触发记录，默认 `~/fatfish/timer/timer.state.json` |
 | tickSeconds | 多久看一次表，默认 2 秒（下界 1 秒） |
 | tasks | 任务数组，见下 |
+| stateDbPath | timer 自己的 sqlite，默认 `~/fatfish/timer/timer.db`（`dsh_timer_state` / `dsh_timer_rule` / `dsh_timer_reminder` 三张表都在这里） |
+| remindEnabled | 一次性提醒总开关，默认开 |
+| remindCatchUp | 错过时点（停机/重启）后是否补发，默认 true；false 就丢弃并 warn |
+| remindMaxAttempts | 一条提醒最多试几次（首发 + 重试），默认 4 |
+| appId / appSecret | 发 QQ 主动消息的凭据；留空就从 `credentialPath` 读 |
+| credentialPath | 凭据兜底来源，默认 `~/.dsh/profiles/qqbot/cordis.patch.yml` |
 
 每条任务：
 
@@ -27,6 +33,49 @@
   days: [1, 2, 3, 4, 5]          # 可选，1=周一 … 7=周日；不写就是每天
   once: true                     # 可选，响过一次就不再响
 ```
+
+## 一次性提醒（timer_remind）
+
+`tasks` 和 `timer_remind` 是两条完全不同的路：
+
+| | tasks | timer_remind |
+|---|---|---|
+| 到点做什么 | 往私聊会话 `followup` 一条 user 消息 | 直接发一条 QQ 消息 |
+| 开不开轮次 | 开，鱼鱼要自己跑一轮 | 不开，出站完就结束 |
+| 发什么 | 固定 prompt，改一次要重启 | 模型当场写 `text`，立刻生效 |
+| 存在哪 | profile 的 tasks 段 / `timer.state.json` | `timer.db` 的 `dsh_timer_reminder` |
+
+三个工具：
+
+- `timer_remind`：`{ when, text, target? }` → `{ id, dueAt, target, text }`
+- `timer_remind_list`：`{}` → `{ items: [{ id, dueAt, text, target, state, attempts, lastError? }] }`
+- `timer_remind_cancel`：`{ id }` → `{ id, cancelled }`
+
+`target` 不写就用默认私聊（`c2c:<ownerOpenId>`，没配 ownerOpenId 时从 `qqbot/prefs` 里找最后一个 c2c 会话的 openid）；
+显式写 `c2c:<openid>` 或 `group:<openid>`。群里主动消息要平台权限，没有权限会一路走到 failed，别指望它一定能发。
+
+`when` 认三种写法：
+
+1. `2026-11-10 18:00`——本地时区；也收 `2026-11-10 18:00:30` 和 `2026-11-10T18:00`。
+2. `2026-11-10T10:00:00Z`、`2026-11-10T18:00+08:00`——带时区的 ISO8601，按绝对时刻。
+3. `18:00`——今天这个钟点；今天已经过（含同一分钟）就取明天同一时刻。
+
+绝对时刻落在过去、日期不存在（`2026-02-30`）、钟点越界（`25:00`）、认不出的写法，一律抛 `BAD_WHEN`，不会静默改时间。
+
+补发：进程停机/重启错过了时点，起来后第一次扫描就把过期条目发出去，正文前加
+`（补发，原定 HH:MM）`；`remindCatchUp: false` 时改为丢弃并打一条 warn，不静默。
+「错过」的判定是晚于到点时间超过一个 tick 的容差（3 秒）。
+
+发送失败：退避重试（1s、2s、4s…），一共最多试 `remindMaxAttempts` 次（默认 4 = 首发 + 3 次重试）；
+用尽还没成功就把行留在表里、`state=failed`、带上 `lastError`，`timer_remind_list` 看得见，可以手动 cancel。
+成功发出的行当场删掉（一次性，发完即删）。
+
+去重：每条发送前先 CAS 成 `sending`（`UPDATE ... WHERE state='pending'`），并发的两次扫描只有一次能拿到，
+所以同一个 id 只会发一次；进程崩在发送中间留下的 `sending` 行，开库时统一复位成 `pending` 继续发。
+
+`dsh_timer_rule` 只装周期规则，提醒不进那张表。模型那侧要能在主会话用这三个工具，
+得把 `timer_remind` / `timer_remind_list` / `timer_remind_cancel` 加进 dispatcher 的 `extraRouterTools`，
+改完重启才生效。
 
 ## 坑
 

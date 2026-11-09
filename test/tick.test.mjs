@@ -173,7 +173,7 @@ test('同进程第二次 apply 会被拒', async (t) => {
   );
 });
 
-test('两处循环定时器都 unref，不单独把宿主钉住', () => {
+test('三处循环定时器都 unref，不单独把宿主钉住', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-timer-unref-'));
   const created = [];
   const origin = globalThis.setInterval;
@@ -204,7 +204,7 @@ test('两处循环定时器都 unref，不单独把宿主钉住', () => {
       tickSeconds: 60,
       tasks: [{ at: '23:59', prompt: '提醒一句就算跑了' }],
     });
-    assert.equal(created.length, 2, 'schedule 扫描 + tasks tick 两个循环都要建出来');
+    assert.equal(created.length, 3, 'schedule 扫描 + tasks tick + 提醒扫描 三个循环都要建出来');
     for (const handle of created) {
       assert.equal(handle.hasRef(), false, '定时器句柄该是 unref 过的');
     }
