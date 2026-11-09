@@ -19,7 +19,7 @@ const today = () => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mkStatePath = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-timer-test-')), 'timer.state.json');
 
-function harness({ tasks, tickSeconds, followupDelay = 0, statePath = mkStatePath() }) {
+function harness({ tasks, tickSeconds, followupDelay = 0, statePath = mkStatePath(), applyFn = apply }) {
   const calls = [];
   const disposers = [];
   const agent = {
@@ -30,7 +30,7 @@ function harness({ tasks, tickSeconds, followupDelay = 0, statePath = mkStatePat
     },
   };
   const ctx = {
-    logger: { info() {}, warn() {} },
+    logger: { info() {}, warn() {}, error() {} },
     agents: { get: () => agent },
     effect(fn) {
       const dispose = fn();
@@ -38,7 +38,7 @@ function harness({ tasks, tickSeconds, followupDelay = 0, statePath = mkStatePat
       return dispose;
     },
   };
-  apply(ctx, { enabled: true, sessionId: 'session-test', statePath, tickSeconds, tasks });
+  applyFn(ctx, { enabled: true, sessionId: 'session-test', statePath, tickSeconds, tasks });
   return {
     calls,
     statePath,
@@ -116,4 +116,59 @@ test('老 state 的旧键：升级当天补触发一次，且不顶掉新键', a
   const fresh = keys.filter((k) => k.split('|').length === 3);
   assert.equal(legacy.length, 1, '当天旧键应保留');
   assert.equal(fresh.length, 1, '新键应是 天|HH:MM|doneKey 三段');
+});
+
+test('锁超时后能恢复扫描', async (t) => {
+  // 独立的模块实例，把上限压到 400ms；不影响上面「慢 followup 不重发」那条（默认 60 秒）
+  process.env.DSH_TIMER_LOCK_TIMEOUT_MS = '400';
+  const fast = await import('../lib/index.js?lock-timeout-test');
+  delete process.env.DSH_TIMER_LOCK_TIMEOUT_MS;
+
+  await alignMinute(5000);
+
+  const calls = [];
+  const warns = [];
+  let n = 0;
+  const agent = {
+    status: 'idle',
+    async followup(msg) {
+      n += 1;
+      calls.push(msg.content[0].text);
+      if (n === 1) await sleep(2200); // 第一轮卡住，远超 1 秒 tick + 400ms 上限
+    },
+  };
+  const disposers = [];
+  const ctx = {
+    logger: { info() {}, error() {}, warn: (...a) => warns.push(a.join(' ')) },
+    agents: { get: () => agent },
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return dispose;
+    },
+  };
+  const statePath = mkStatePath();
+  fast.apply(ctx, { enabled: true, sessionId: 'session-test', statePath, tickSeconds: 1, tasks: [task('超时')] });
+  t.after(async () => {
+    disposers.forEach((dispose) => dispose());
+    await sleep(2500);
+  });
+
+  await sleep(3200);
+
+  assert.ok(calls.length >= 2, `超时后应强制释放并恢复扫描（会重发一次），实际 ${calls.length} 次`);
+  assert.ok(
+    warns.some((w) => w.includes('强制释放')),
+    `应有强制释放的 warn，实际：${JSON.stringify(warns)}`,
+  );
+});
+
+test('同进程第二次 apply 会被拒', async (t) => {
+  const h1 = harness({ tickSeconds: 1, tasks: [] }); // 空 tasks 也会占住单例位
+  t.after(() => h1.stop());
+
+  assert.throws(
+    () => harness({ tickSeconds: 1, tasks: [] }),
+    /dsh-timer 已在当前进程注册过，请检查是否重复加载或热重载残留/,
+  );
 });
