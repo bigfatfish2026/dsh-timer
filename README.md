@@ -16,7 +16,7 @@
 | qqPrefsPath | 只在拿不到 `qqbot/prefs` 时兜底用的文件，默认 `~/.dsh-qqbot/model-prefs.json` |
 | ownerOpenId | 她的私聊 openid，靠它从偏好快照里挑对会话 |
 | statePath | 触发记录，默认 `~/fatfish/timer/timer.state.json` |
-| tickSeconds | 多久看一次表，默认 30 秒 |
+| tickSeconds | 多久看一次表，默认 2 秒（下界 1 秒） |
 | tasks | 任务数组，见下 |
 
 每条任务：

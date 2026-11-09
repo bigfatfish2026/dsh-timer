@@ -1,6 +1,6 @@
 {
   "name": "dsh-timer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "按钟点自己叫醒鱼鱼的定时任务：到点往当前私聊会话里塞一条提醒，让她自己开干",
   "type": "module",
   "main": "lib/index.js",
