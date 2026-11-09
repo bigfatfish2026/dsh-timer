@@ -1,7 +1,7 @@
 {
   "name": "dsh-timer",
   "version": "0.2.0",
-  "description": "按钟点自己叫醒鱼鱼的定时任务：到点往当前私聊会话里塞一条提醒，让她自己开干",
+  "description": "定时面：周期规则往 events 投 tick，一次性提醒（timer_remind）到点直接发 QQ 消息",
   "type": "module",
   "main": "lib/index.js",
   "scripts": {

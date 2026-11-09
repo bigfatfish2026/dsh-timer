@@ -379,10 +379,8 @@ test('index 接线：apply 后挂上三个工具，建/列/取消走通', async 
   apply(ctx, {
     enabled: true,
     sessionId: 'session-test',
-    statePath: path.join(tmpDir, 'timer.state.json'),
     stateDbPath: path.join(tmpDir, 'timer.db'),
     tickSeconds: 60, // 别让测试期间的 tick 去真扫
-    tasks: [],
     remindEnabled: true,
     appId: '123',
     appSecret: 'sec',
