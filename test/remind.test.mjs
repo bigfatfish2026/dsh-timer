@@ -425,6 +425,155 @@ test('凭据：profile 读不到、值空、process.env 模板都回退 env，�
   assert.equal(resolveEnv("'带引号'", 'QQBOT_SECRET', env), '带引号');
 });
 
+test('凭据：别的映射里靠前的伪 appId/appSecret 整对都不算，只认插件 config 那一对', () => {
+  const file = writeCredentialFile(
+    [
+      'notes:',
+      '  appSecret: 假的',
+      '  appId: 也是假的',
+      'qqbot:',
+      '  config:',
+      "    appId: '1234567890'",
+      "    appSecret: '真值'",
+      '',
+    ].join('\n'),
+  );
+  assert.deepEqual(readCredentialsFromProfile(file, {}), {
+    appId: '1234567890',
+    appSecret: '真值',
+  });
+});
+
+test('凭据：只有伪 appSecret 排在前面时，后面同映射的一对照常取到', () => {
+  const file = writeCredentialFile(
+    [
+      'notes:',
+      '  appSecret: 假值',
+      'qqbot:',
+      '  appId: 111',
+      '  appSecret: 真值',
+      '',
+    ].join('\n'),
+  );
+  assert.deepEqual(readCredentialsFromProfile(file, {}), { appId: '111', appSecret: '真值' });
+});
+
+test('凭据：appId 与 appSecret 分在两个映射时不拼对，整体回退 env', () => {
+  const file = writeCredentialFile(
+    ['account-a:', '  appId: AAA', 'account-b:', '  appSecret: BBB', ''].join('\n'),
+  );
+  const { logger, logs } = silentLogger();
+  assert.deepEqual(readCredentialsFromProfile(file, {}, logger), { appId: '', appSecret: '' });
+  assert.ok(logs.warn.some((line) => line.includes('不跨映射拼凭据')));
+});
+
+test('凭据：独立注释行、冒号后只有注释、真空值都算缺失，回退 env', () => {
+  const file = writeCredentialFile(
+    [
+      'qqbot:',
+      '  # appSecret: 注释里的伪键',
+      "  appId: '' # 真空值",
+      '  appSecret:   # 冒号后只有注释',
+      '    这一行不是值',
+      '',
+    ].join('\n'),
+  );
+  const env = { QQBOT_APPID: 'ENV_ID', QQBOT_SECRET: 'ENV_SEC' };
+  assert.deepEqual(readCredentialsFromProfile(file, env), { appId: 'ENV_ID', appSecret: 'ENV_SEC' });
+});
+
+test('凭据：冒号后不是空白的行不算键（appId:word 不认）', () => {
+  const file = writeCredentialFile(['qqbot:', '  appId:word', '  appSecret: 真值', ''].join('\n'));
+  assert.deepEqual(readCredentialsFromProfile(file, { QQBOT_APPID: 'ENV_ID' }), {
+    appId: 'ENV_ID',
+    appSecret: '真值',
+  });
+});
+
+test('凭据：块标量单行按值取，多行判不可用回退 env，折叠式折成一行', () => {
+  const single = writeCredentialFile(
+    ['qqbot:', '  appId: |', '    111', '  appSecret: |', '    密文', ''].join('\n'),
+  );
+  assert.deepEqual(readCredentialsFromProfile(single, {}), { appId: '111', appSecret: '密文' });
+
+  const multi = writeCredentialFile(
+    ['qqbot:', '  appId: 111', '  appSecret: |', '    第一行', '    第二行', ''].join('\n'),
+  );
+  const { logger, logs } = silentLogger();
+  assert.deepEqual(readCredentialsFromProfile(multi, { QQBOT_SECRET: 'ENV_SEC' }, logger), {
+    appId: '111',
+    appSecret: 'ENV_SEC',
+  });
+  assert.ok(logs.warn.some((line) => line.includes('多行块标量')));
+
+  const folded = writeCredentialFile(
+    ['qqbot:', '  appId: 111', '  appSecret: >-', '    abc def', ''].join('\n'),
+  );
+  assert.deepEqual(readCredentialsFromProfile(folded, {}), { appId: '111', appSecret: 'abc def' });
+
+  const empty = writeCredentialFile(
+    ['qqbot:', '  appId: 111', '  appSecret: |', '  other: x', ''].join('\n'),
+  );
+  assert.deepEqual(readCredentialsFromProfile(empty, { QQBOT_SECRET: 'E' }), {
+    appId: '111',
+    appSecret: 'E',
+  });
+});
+
+test('凭据：重复键取最后一次并 warn，仅大小写不同的键不采用', () => {
+  const file = writeCredentialFile(
+    [
+      'qqbot:',
+      "  appId: 'first'",
+      "  appSecret: 's1'",
+      "  appId: 'last'",
+      "  AppSecret: '大小写变体'",
+      '',
+    ].join('\n'),
+  );
+  const { logger, logs } = silentLogger();
+  assert.deepEqual(readCredentialsFromProfile(file, {}, logger), { appId: 'last', appSecret: 's1' });
+  assert.ok(logs.warn.some((line) => line.includes('appId 出现 2 次') && line.includes('取最后一次')));
+  assert.ok(logs.warn.some((line) => line.includes('AppSecret')));
+});
+
+test('凭据：env 缺失、空串、纯空白都算缺失，两端空格被 trim', () => {
+  assert.equal(resolveEnv('', 'QQBOT_SECRET', {}), '');
+  assert.equal(resolveEnv('', 'QQBOT_SECRET', { QQBOT_SECRET: '' }), '');
+  assert.equal(resolveEnv('', 'QQBOT_SECRET', { QQBOT_SECRET: '   ' }), '');
+  assert.equal(resolveEnv('   ', 'QQBOT_SECRET', { QQBOT_SECRET: ' S ' }), 'S');
+  assert.equal(resolveEnv(' 明文 ', 'QQBOT_SECRET', { QQBOT_SECRET: 'x' }), '明文');
+  assert.equal(resolveEnv('__FROM_ENV__', 'QQBOT_APPID', { QQBOT_APPID: ' 1 ' }), '1');
+  assert.deepEqual(readCredentialsFromProfile('/nonexistent/whatever.yml', { QQBOT_SECRET: '  ' }), {
+    appId: '',
+    appSecret: '',
+  });
+});
+
+test('sender：只显式配了 appId 时不被 profile 整对换掉，secret 补自 profile 并 warn', async () => {
+  const file = writeCredentialFile(
+    ['qqbot:', '  appId: profile-id', '  appSecret: profile-secret', ''].join('\n'),
+  );
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, init });
+    const body = url.includes('getAppAccessToken') ? { access_token: 'TK' } : { id: 'msg-1' };
+    return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(body) };
+  };
+  const { logger, logs } = silentLogger();
+  const sender = createQqTextSender({
+    appId: 'explicit-id',
+    appSecret: '',
+    credentialPath: file,
+    env: {},
+    fetchImpl,
+    logger,
+  });
+  await sender.send('c2c:O', 'x');
+  assert.deepEqual(JSON.parse(seen[0].init.body), { appId: 'explicit-id', clientSecret: 'profile-secret' });
+  assert.ok(logs.warn.some((line) => line.includes('只配了 appId')));
+});
+
 test('sender：显式配置是 __FROM_ENV__ 时取环境变量，不把占位符发出去', async () => {
   const seen = [];
   const fetchImpl = async (url, init) => {
