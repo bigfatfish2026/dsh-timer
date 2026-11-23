@@ -7,7 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseWhen, parseTarget, createReminderService, REMINDER_TABLE } from '../lib/remind.js';
-import { createQqTextSender } from '../lib/remind-sender.js';
+import {
+  createQqTextSender,
+  readCredentialsFromProfile,
+  resolveEnv,
+  stripYamlComment,
+} from '../lib/remind-sender.js';
 
 const mkDbPath = () =>
   path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-timer-remind-')), 'timer.db');
@@ -355,6 +360,89 @@ test('sender：没有凭据时给出明确错误，不发请求', async () => {
   await assert.rejects(() => sender.send('c2c:O', 'x'), /凭据缺失/);
   assert.equal(requested, 0);
   assert.ok(logs.error.some((line) => line.includes('没有可用的 QQ 凭据')));
+});
+
+/* ── 出站凭据：profile 形态 + 环境变量回退 ─────────────────────────── */
+
+/** 把一段 yml 写进临时目录，返回路径（每个用例独立，不共用）。 */
+function writeCredentialFile(content) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-timer-cred-'));
+  const file = path.join(dir, 'cordis.patch.yml');
+  fs.writeFileSync(file, content);
+  return file;
+}
+
+test('凭据：profile 的行尾注释被剥掉，值里带 # 的引号串完整保留', () => {
+  const file = writeCredentialFile(
+    [
+      'qqbot:',
+      "  appId: '1234567890' # 应用 id",
+      "  appSecret: 'ab#cd' # 真实值在 ~/.dsh/.env.secrets",
+      '',
+    ].join('\n'),
+  );
+  assert.deepEqual(readCredentialsFromProfile(file, {}), {
+    appId: '1234567890',
+    appSecret: 'ab#cd',
+  });
+});
+
+test('凭据：不带引号的值里 # 前面没空白，不算注释', () => {
+  const file = writeCredentialFile('appSecret: ab#cd\n');
+  assert.equal(readCredentialsFromProfile(file, {}).appSecret, 'ab#cd');
+  // 注释判定只认「引号外的 #」且「前面是空白」
+  assert.equal(stripYamlComment("a: 'x # y' # 注释"), "a: 'x # y' ");
+  assert.equal(stripYamlComment('a: x#y'), 'a: x#y');
+  assert.equal(stripYamlComment('a: b #c'), 'a: b ');
+  // 不带引号的值里有撇号，不能当成开引号把后面的注释吞掉
+  assert.equal(stripYamlComment("a: it's # 注释"), "a: it's ");
+});
+
+test("凭据：值是 '__FROM_ENV__' 时回退 process.env", () => {
+  const file = writeCredentialFile(
+    [
+      "  appId: '__FROM_ENV__'",
+      "  appSecret: '__FROM_ENV__' # 真实值在 ~/.dsh/.env.secrets 的 QQBOT_SECRET",
+      '',
+    ].join('\n'),
+  );
+  const env = { QQBOT_APPID: '9876543210', QQBOT_SECRET: 'env-secret' };
+  assert.deepEqual(readCredentialsFromProfile(file, env), {
+    appId: '9876543210',
+    appSecret: 'env-secret',
+  });
+});
+
+test('凭据：profile 读不到、值空、process.env 模板都回退 env，明文不从 env 覆盖', () => {
+  const env = { QQBOT_APPID: 'APP', QQBOT_SECRET: 'SEC' };
+  assert.deepEqual(readCredentialsFromProfile('/nonexistent/whatever.yml', env), {
+    appId: 'APP',
+    appSecret: 'SEC',
+  });
+  assert.equal(resolveEnv('', 'QQBOT_SECRET', env), 'SEC');
+  assert.equal(resolveEnv('process.env.QQBOT_SECRET', 'QQBOT_SECRET', env), 'SEC');
+  assert.equal(resolveEnv('明 文', 'QQBOT_SECRET', env), '明 文');
+  assert.equal(resolveEnv("'带引号'", 'QQBOT_SECRET', env), '带引号');
+});
+
+test('sender：显式配置是 __FROM_ENV__ 时取环境变量，不把占位符发出去', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, init });
+    const body = url.includes('getAppAccessToken')
+      ? { access_token: 'TK' }
+      : { id: 'msg-1' };
+    return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(body) };
+  };
+  const sender = createQqTextSender({
+    appId: '__FROM_ENV__',
+    appSecret: '__FROM_ENV__',
+    credentialPath: '/nonexistent/whatever.yml',
+    env: { QQBOT_APPID: '111', QQBOT_SECRET: '222' },
+    fetchImpl,
+  });
+  await sender.send('c2c:O', 'x');
+  assert.deepEqual(JSON.parse(seen[0].init.body), { appId: '111', clientSecret: '222' });
 });
 
 /* ── index 接线 ───────────────────────────────────────────────────── */
