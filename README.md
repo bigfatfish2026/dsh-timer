@@ -13,9 +13,9 @@
 | 项 | 说明 |
 |---|---|
 | enabled | 关掉就整个不跑 |
-| sessionId | 直接指定会话；留空就问 `qqbot/prefs` 拿她的私聊 |
+| sessionId | 直接指定会话；留空就问 `qqbot/prefs` 拿用户的私聊 |
 | qqPrefsPath | 只在拿不到 `qqbot/prefs` 时兜底用的文件，默认 `~/.dsh-qqbot/model-prefs.json` |
-| ownerOpenId | 她的私聊 openid，靠它从偏好快照里挑对会话 |
+| ownerOpenId | 用户的私聊 openid，靠它从偏好快照里挑对会话 |
 | tickSeconds | 多久看一次表，默认 2 秒（下界 1 秒） |
 | stateDbPath | timer 自己的 sqlite，默认 `~/fatfish/timer/timer.db`（`dsh_timer_state` / `dsh_timer_rule` / `dsh_timer_reminder` 三张表都在这里） |
 | scheduleEnabled | 周期规则总开关，默认开 |

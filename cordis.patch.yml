@@ -7,5 +7,5 @@
       config:
         enabled: true
         sessionId: ''
-        qqPrefsPath: ~/.dsh-qqbot/model-prefs.json
-        ownerOpenId: '64532D871A10E466D163FD001524AD83'
+        # qqPrefsPath / stateDbPath / credentialPath 默认都按 ~ 展开，不用在这里写死
+        # ownerOpenId 不填时从 qqbot/prefs 里取最后一个 c2c 会话

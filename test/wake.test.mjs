@@ -1,4 +1,4 @@
-// 「叫醒鱼鱼自己」那条提醒（timer_remind 的 mode='self'）的测试：
+// 「叫醒用户自己」那条提醒（timer_remind 的 mode='self'）的测试：
 // followup 参数形状、agent 不在时降级发 QQ、不传 mode 行为不变、老库补 kind 列。
 // 时钟、sender、agent 全部注入，不碰真实 QQ、不靠等待。
 import { test } from 'node:test';
@@ -131,12 +131,12 @@ test('mode=self：agent 取不到时退避重试，耗尽后降级发 QQ 且正�
   assert.equal(await h.service.scan(), 0);
   assert.equal(h.sentCalls.length, 0);
 
-  // 第二次到上限：降级发给主人（重试已晚于时点，正文带补发前缀）
+  // 第二次到上限：降级发给用户（重试已晚于时点，正文带补发前缀）
   h.advance(600);
   assert.equal(await h.service.scan(), 1);
   assert.equal(h.sentCalls.length, 1);
   assert.equal(h.sentCalls[0].target, 'c2c:OWNER');
-  assert.equal(h.sentCalls[0].text.startsWith('[叫醒失败，鱼鱼自己那条提醒]'), true);
+  assert.equal(h.sentCalls[0].text.startsWith('[叫醒失败，用户自己那条提醒]'), true);
   assert.ok(h.sentCalls[0].text.includes('检查磁盘'));
   assert.equal(h.followups.length, 0);
   assert.equal(h.service.list().length, 0); // 降级成功后也删行，不留垃圾
@@ -243,7 +243,7 @@ test('迁移：老表没有 kind 列时幂等补上，老行落 owner', () => {
 
 /* ── 工具层 ───────────────────────────────────────────────────────── */
 
-test('工具层：timer_remind 收 mode，list 文本区分「发给主人 / 叫醒鱼鱼」', async () => {
+test('工具层：timer_remind 收 mode，list 文本区分「发给用户 / 叫醒用户」', async () => {
   const h = harness();
   const { registerRemindTools } = await import('../lib/remind-tools.js');
   const registered = [];
@@ -253,16 +253,16 @@ test('工具层：timer_remind 收 mode，list 文本区分「发给主人 / 叫
 
   const self = await tools.timer_remind.execute({ when: '18:00', text: '干活', mode: 'self' }, {});
   assert.equal(self.mode, 'self');
-  const owner = await tools.timer_remind.execute({ when: '18:00', text: '提醒主人' }, {});
+  const owner = await tools.timer_remind.execute({ when: '18:00', text: '提醒用户' }, {});
   assert.equal(owner.mode, 'owner');
 
   const listed = await tools.timer_remind_list.execute({}, {});
   const byText = Object.fromEntries(listed.items.map((item) => [item.text, item]));
   assert.equal(byText['干活'].mode, 'self');
-  assert.equal(byText['提醒主人'].mode, 'owner');
+  assert.equal(byText['提醒用户'].mode, 'owner');
 
   const rendered = tools.timer_remind_list.output.render({}, listed)[0].text;
-  assert.ok(rendered.includes('叫醒鱼鱼'));
-  assert.ok(rendered.includes('发给主人'));
+  assert.ok(rendered.includes('叫醒用户'));
+  assert.ok(rendered.includes('发给用户'));
   h.stop();
 });
