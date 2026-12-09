@@ -14,6 +14,10 @@
     "type": "git",
     "url": "git+https://github.com/bigfatfish2026/dsh-timer.git"
   },
+  "homepage": "https://github.com/bigfatfish2026/dsh-timer#readme",
+  "bugs": {
+    "url": "https://github.com/bigfatfish2026/dsh-timer/issues"
+  },
   "keywords": ["deepseek-harness", "dsh-plugin", "timer", "cron", "reminder"],
   "peerDependencies": {
     "@deepseek-ai/schemastery": "*",
